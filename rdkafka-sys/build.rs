@@ -118,6 +118,12 @@ fn build_librdkafka() {
         ldflags.push(var);
     }
 
+    // System prefix flags (e.g. /usr or /usr/local) are appended after
+    // Cargo-built DEP_*_ROOT deps so they never shadow vendored static
+    // libraries such as libz-static or zstd in LDFLAGS.
+    let mut system_cflags = Vec::new();
+    let mut system_ldflags = Vec::new();
+
     if env::var("CARGO_FEATURE_SSL").is_ok() {
         configure_flags.push("--enable-ssl".into());
         if let Ok(openssl_root) = env::var("DEP_OPENSSL_ROOT") {
@@ -128,7 +134,7 @@ fn build_librdkafka() {
             // OpenSSL, build against the installation it links, or librdkafka's
             // configure may pick another installed version (e.g. Homebrew
             // openssl@3 headers while openssl-sys links openssl@4).
-            cflags.push(format!("-I{}", openssl_include));
+            system_cflags.push(format!("-I{}", openssl_include));
             if let Some(prefix) = Path::new(&openssl_include).parent() {
                 // Prefer lib64 on 64-bit targets, as multilib distros keep the
                 // 32-bit libraries in lib.
@@ -144,7 +150,7 @@ fn build_librdkafka() {
                     .filter(|dir| dir.is_dir())
                     .collect();
                 for dir in &lib_dirs {
-                    ldflags.push(format!("-L{}", dir.display()));
+                    system_ldflags.push(format!("-L{}", dir.display()));
                 }
                 if !paths.is_empty() {
                     if let Some(existing) = env::var_os("PKG_CONFIG_PATH") {
@@ -208,6 +214,9 @@ fn build_librdkafka() {
     } else {
         configure_flags.push("--disable-lz4-ext".into());
     }
+
+    cflags.extend(system_cflags);
+    ldflags.extend(system_ldflags);
 
     env::set_var("CFLAGS", cflags.join(" "));
     env::set_var("LDFLAGS", ldflags.join(" "));
