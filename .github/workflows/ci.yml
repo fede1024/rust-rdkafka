@@ -36,6 +36,9 @@ jobs:
           - os: ubuntu-24.04
             features: tracing
           - os: ubuntu-24.04
+            features: ssl,libz-static,zstd
+            rdkafka-sys-features: ssl,libz-static,zstd
+          - os: ubuntu-24.04
             features: cmake-build,ssl-vendored,gssapi-vendored,libz-static,curl-static,zstd
             rdkafka-sys-features: cmake-build,ssl-vendored,gssapi-vendored,libz-static,curl-static,zstd
     runs-on: ${{ matrix.os }}
