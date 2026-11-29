@@ -1,5 +1,21 @@
 # Changelog
 
+## v4.11.1+2.16.0 (2026-11-29)
+* Forward `openssl-sys`'s `DEP_OPENSSL_INCLUDE` (together with sibling
+  `lib64`/`lib` and `pkgconfig` directories) to librdkafka's `configure` when
+  linking against a system OpenSSL, fixing builds where multiple OpenSSL
+  versions are installed, such as Homebrew `openssl@3` and `openssl@4` on macOS
+  ([#859]).
+* Append system OpenSSL `-I`/`-L` flags after Cargo-built vendored dependency
+  flags (`DEP_*_ROOT`) so system prefixes do not shadow vendored static
+  libraries, and add a runtime `builtin.features` integration test ([#874]).
+* Embed `README.md` directly in `src/lib.rs` via
+  `#![doc = include_str!("../README.md")]` ([#872]).
+
+[#859]: https://github.com/fede1024/rust-rdkafka/pull/859
+[#872]: https://github.com/fede1024/rust-rdkafka/pull/872
+[#874]: https://github.com/fede1024/rust-rdkafka/pull/874
+
 ## v4.11.0+2.16.0 (2026-11-21)
 * Bump librdkafka to v2.16.0 ([#865]).
 * Add the `RDKafkaErrorCode` variants that librdkafka added since v2.12.1:
