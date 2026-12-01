@@ -11,7 +11,7 @@ fn check_builtin_features() {
     let res = unsafe {
         rdkafka_sys::rd_kafka_conf_get(
             conf,
-            b"builtin.features\0".as_ptr() as *const c_char,
+            c"builtin.features".as_ptr(),
             buf.as_mut_ptr() as *mut c_char,
             &mut size,
         )
