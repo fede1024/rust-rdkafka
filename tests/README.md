@@ -58,14 +58,14 @@ To run a single test:
 cargo test --test admin test_topic_create_and_delete
 ```
 
-To pick a specific Kafka version (defaults to `4.0`):
+To pick a specific Kafka version (defaults to `4.4`):
 
 ```bash
 KAFKA_VERSION=3.9 cargo test
 ```
 
-`KAFKA_VERSION` accepts either a short series (`3.7`, `3.8`, `3.9`,
-`4.0`) or a full tag (`3.9.2`). The mapping lives in
+`KAFKA_VERSION` accepts either a short series (`3.9`, `4.0`, `4.1`,
+`4.2`, `4.3`, `4.4`) or a full tag (`3.9.2`). The mapping lives in
 `tests/utils/containers.rs::resolve_kafka_image_tag`.
 
 To enable librdkafka log output:
@@ -126,9 +126,9 @@ only have a single broker, so the transactions tests would hang forever
 waiting for the internal topic to come up without these overrides. If
 you ever see transactions tests hang, this is the first thing to check.
 
-We also call `.with_jvm_image()` because the kafka-native variant of the
-`apache/kafka` image doesn't publish `3.7.x` tags, and the CI matrix
-needs them.
+We use the `testcontainers-modules` default `apache/kafka-native`
+image, which starts faster than the JVM image and publishes tags for
+all supported versions (`3.9` and `4.x`).
 
 ## Test file layout
 
@@ -314,8 +314,8 @@ failure you didn't introduce.
 - **check-minimal-versions**: makes sure the declared semver
   constraints actually resolve.
 - **test**: the integration suite. Fans out across `KAFKA_VERSION =
-  3.7, 3.8, 3.9, 4.0`. Each row resolves to a specific
-  `apache/kafka:<tag>` via `resolve_kafka_image_tag` and runs
+  4.4, 4.3, 4.2, 3.9`. Each row resolves to a specific
+  `apache/kafka-native:<tag>` via `resolve_kafka_image_tag` and runs
   `cargo test --features zstd`. The `zstd` feature is on so the
   compression round-trip test for zstd in `tests/future_producer.rs`
   actually links the codec (rdkafka-sys passes `--disable-zstd` to
@@ -323,7 +323,7 @@ failure you didn't introduce.
   because they share an Actions runner and each spawns its own Docker
   container.
 - **runtime-examples**: smoke-tests `examples/runtime_smol.rs` and
-  `examples/runtime_async_std.rs` against a pinned `apache/kafka:4.0.2`
+  `examples/runtime_async_std.rs` against a pinned `apache/kafka:4.4.0`
   service container. The integration suite covers the tokio path via
   testcontainers; this job catches breakage in the alternative runtimes
   that `cargo build --all-targets` would miss. Not matrixed: it's a
@@ -336,7 +336,7 @@ daemon isn't running, or the current user can't reach it. Start Docker
 Desktop / colima / OrbStack and retry.
 
 **Image pull is slow on first run.** Expected. testcontainers pulls
-`apache/kafka:<tag>` on first use and caches it in your local Docker
+`apache/kafka-native:<tag>` on first use and caches it in your local Docker
 image store. Subsequent runs reuse it.
 
 **Test hangs on the transactions suite.** Almost certainly the
@@ -350,8 +350,8 @@ random host port), but examples under `examples/` default to
 broker you started by hand, make sure nothing else is bound to that
 port.
 
-**A test passes locally but fails in CI on Kafka 3.7.** The broker is a
-different version. Run the same matrix locally: `KAFKA_VERSION=3.7
+**A test passes locally but fails in CI on Kafka 3.9.** The broker is a
+different version. Run the same matrix locally: `KAFKA_VERSION=3.9
 cargo test --test <file>`.
 
 **Clippy complains in CI but not locally.** The lint job runs
