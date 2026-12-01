@@ -19,7 +19,7 @@ bindgen \
     --raw-line "use num_enum::TryFromPrimitive;" \
     --default-macro-constant-type "signed" \
     --rust-edition 2021 \
-    --rust-target 1.74 \
+    --rust-target 1.89 \
     "bindings.h" -o "src/bindings.rs"
 
 # Derive TryFromPrimitive for rd_kafka_resp_err_t.

@@ -7,7 +7,7 @@ on:
     branches: [master]
 
 env:
-  rust_version: 1.85
+  rust_version: 1.89
 
 jobs:
   lint:

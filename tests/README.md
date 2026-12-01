@@ -27,7 +27,7 @@ the right thing as long as Docker is running.
 - **A Docker daemon** the current user can talk to (Docker Desktop,
   colima, OrbStack, native Docker, ...). Tests fail at
   `KafkaContext::shared()` if Docker isn't reachable.
-- **Rust >= 1.85.** This is the MSRV the library targets, and the
+- **Rust >= 1.89.** This is the MSRV the library targets, and the
   `testcontainers-modules` dep is pinned at `0.12.1` to keep us on it.
 - **librdkafka build deps.** `cmake`, a C/C++ toolchain, plus
   `libcurl4-openssl-dev` on Debian/Ubuntu. See the top-level `README.md`
