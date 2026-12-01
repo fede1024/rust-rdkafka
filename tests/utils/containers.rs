@@ -54,9 +54,6 @@ impl KafkaContext {
 async fn init() -> anyhow::Result<Arc<KafkaContext>> {
     let kafka_tag = resolve_kafka_image_tag();
     let kafka_container: KafkaImage = Kafka::default()
-        // The kafka-native image (the crate default) doesn't publish 3.7.x
-        // tags, so use the JVM image which covers the full CI matrix range.
-        .with_jvm_image()
         .with_tag(&kafka_tag)
         // The single-broker testcontainers image needs replication and ISR
         // overrides; otherwise transactions hang because __transaction_state
@@ -83,17 +80,19 @@ async fn init() -> anyhow::Result<Arc<KafkaContext>> {
     }))
 }
 
-// Map the CI matrix's short KAFKA_VERSION (e.g. "3.7") onto a specific
-// apache/kafka tag so each matrix row actually exercises a different broker.
-// Without this, the crate's hard-coded default tag would make every row run
-// the same image. Full tag strings (e.g. "3.9.1") are passed through.
+// Map the CI matrix's short KAFKA_VERSION (e.g. "4.4") onto a specific
+// apache/kafka-native tag so each matrix row actually exercises a different
+// broker. Without this, the crate's hard-coded default tag would make every
+// row run the same image. Full tag strings (e.g. "3.9.2") are passed through.
 fn resolve_kafka_image_tag() -> String {
-    let raw = std::env::var("KAFKA_VERSION").unwrap_or_else(|_| "4.0".into());
+    let raw = std::env::var("KAFKA_VERSION").unwrap_or_else(|_| "4.4".into());
     match raw.as_str() {
-        "3.7" => "3.7.2".into(),
-        "3.8" => "3.8.1".into(),
         "3.9" => "3.9.2".into(),
         "4.0" => "4.0.2".into(),
+        "4.1" => "4.1.2".into(),
+        "4.2" => "4.2.2".into(),
+        "4.3" => "4.3.2".into(),
+        "4.4" => "4.4.0".into(),
         _ => raw,
     }
 }
