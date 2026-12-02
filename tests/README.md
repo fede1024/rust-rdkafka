@@ -126,9 +126,11 @@ only have a single broker, so the transactions tests would hang forever
 waiting for the internal topic to come up without these overrides. If
 you ever see transactions tests hang, this is the first thing to check.
 
-We use the `testcontainers-modules` default `apache/kafka-native`
-image, which starts faster than the JVM image and publishes tags for
-all supported versions (`3.9` and `4.x`).
+We call `.with_jvm_image()` so testcontainers uses the standard
+`apache/kafka` JVM image instead of its default `apache/kafka-native`
+(GraalVM) image. The JVM image is more representative of production
+deployments and avoids upstream `apache/kafka-native` startup segfaults
+on versions before `4.4.0` (KAFKA-20314).
 
 ## Test file layout
 
@@ -315,7 +317,7 @@ failure you didn't introduce.
   constraints actually resolve.
 - **test**: the integration suite. Fans out across `KAFKA_VERSION =
   4.4, 4.3, 4.2, 3.9`. Each row resolves to a specific
-  `apache/kafka-native:<tag>` via `resolve_kafka_image_tag` and runs
+  `apache/kafka:<tag>` via `resolve_kafka_image_tag` and runs
   `cargo test --features zstd`. The `zstd` feature is on so the
   compression round-trip test for zstd in `tests/future_producer.rs`
   actually links the codec (rdkafka-sys passes `--disable-zstd` to
@@ -336,7 +338,7 @@ daemon isn't running, or the current user can't reach it. Start Docker
 Desktop / colima / OrbStack and retry.
 
 **Image pull is slow on first run.** Expected. testcontainers pulls
-`apache/kafka-native:<tag>` on first use and caches it in your local Docker
+`apache/kafka:<tag>` on first use and caches it in your local Docker
 image store. Subsequent runs reuse it.
 
 **Test hangs on the transactions suite.** Almost certainly the
