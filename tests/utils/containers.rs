@@ -54,6 +54,11 @@ impl KafkaContext {
 async fn init() -> anyhow::Result<Arc<KafkaContext>> {
     let kafka_tag = resolve_kafka_image_tag();
     let kafka_container: KafkaImage = Kafka::default()
+        // Use the standard JVM image (apache/kafka) instead of the crate's
+        // default apache/kafka-native (GraalVM) image. The JVM image matches
+        // production deployments and avoids KAFKA-20314, a startup segfault in
+        // getpwuid() on musl affecting kafka-native releases before 4.4.0.
+        .with_jvm_image()
         .with_tag(&kafka_tag)
         // The single-broker testcontainers image needs replication and ISR
         // overrides; otherwise transactions hang because __transaction_state
@@ -81,7 +86,7 @@ async fn init() -> anyhow::Result<Arc<KafkaContext>> {
 }
 
 // Map the CI matrix's short KAFKA_VERSION (e.g. "4.4") onto a specific
-// apache/kafka-native tag so each matrix row actually exercises a different
+// apache/kafka tag so each matrix row actually exercises a different
 // broker. Without this, the crate's hard-coded default tag would make every
 // row run the same image. Full tag strings (e.g. "3.9.2") are passed through.
 fn resolve_kafka_image_tag() -> String {
