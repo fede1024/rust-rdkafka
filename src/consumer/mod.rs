@@ -1,6 +1,5 @@
 //! Kafka consumers.
 
-use std::ptr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -69,30 +68,22 @@ pub trait ConsumerContext: ClientContext + Sized {
         self.pre_rebalance(base_consumer, &rebalance);
 
         trace!("Running rebalance with {:?}", rebalance);
-        let native_client = base_consumer.native_client();
         // Execute rebalance
-        unsafe {
-            match err {
-                RDKafkaRespErr::RD_KAFKA_RESP_ERR__ASSIGN_PARTITIONS => {
-                    match native_client.rebalance_protocol() {
-                        RebalanceProtocol::Cooperative => {
-                            rdsys::rd_kafka_incremental_assign(native_client.ptr(), tpl.ptr());
-                        }
-                        _ => {
-                            rdsys::rd_kafka_assign(native_client.ptr(), tpl.ptr());
-                        }
-                    }
+        if let Err(err) = match err {
+            RDKafkaRespErr::RD_KAFKA_RESP_ERR__ASSIGN_PARTITIONS => {
+                match base_consumer.native_client().rebalance_protocol() {
+                    RebalanceProtocol::Cooperative => base_consumer.incremental_assign(tpl),
+                    _ => base_consumer.assign(tpl),
                 }
-                _ => match native_client.rebalance_protocol() {
-                    RebalanceProtocol::Cooperative => {
-                        rdsys::rd_kafka_incremental_unassign(native_client.ptr(), tpl.ptr());
-                    }
-                    _ => {
-                        rdsys::rd_kafka_assign(native_client.ptr(), ptr::null());
-                    }
-                },
             }
-        }
+            _ => match base_consumer.native_client().rebalance_protocol() {
+                RebalanceProtocol::Cooperative => base_consumer.incremental_unassign(tpl),
+                _ => base_consumer.unassign(),
+            },
+        } {
+            error!("Error rebalancing: {}", err);
+        };
+
         trace!("Running post-rebalance with {:?}", rebalance);
         self.post_rebalance(base_consumer, &rebalance);
     }
