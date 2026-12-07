@@ -4,7 +4,16 @@ See also the [rdkafka-sys changelog](rdkafka-sys/changelog.md).
 
 ## Unreleased
 
-None
+* Never panic reading a message header whose name is not valid UTF-8. A
+  producer can send such a name, and `BorrowedHeaders::try_get` unwrapped its
+  conversion to `&str`, so `Headers::get`, `Headers::try_get` and
+  `Headers::iter` panicked: any producer could crash a consumer that read
+  headers. `Headers::try_get` now returns `None` for such a header,
+  `Headers::iter` skips it, and `Headers::get` panics with a message that
+  says so.
+* Add `Headers::try_get_raw`, `Headers::iter_raw` and `RawHeader`, which read
+  every header with its name as bytes, and `OwnedHeaders::insert_raw`, which
+  writes one.
 
 ## 0.40.0 (2026-11-21)
 

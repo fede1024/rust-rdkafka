@@ -76,15 +76,15 @@ pub trait Headers {
     /// Gets the specified header, where the first header corresponds to
     /// index 0.
     ///
-    /// Panics if the index is out of bounds.
+    /// Panics if the index is out of bounds, or if the header's name is not
+    /// valid UTF-8. A producer chooses header names, so use
+    /// [`Headers::try_get`] or [`Headers::try_get_raw`] to read headers of
+    /// consumed messages.
     fn get(&self, idx: usize) -> Header<'_, &[u8]> {
-        self.try_get(idx).unwrap_or_else(|| {
-            panic!(
-                "headers index out of bounds: the count is {} but the index is {}",
-                self.count(),
-                idx,
-            )
-        })
+        match self.try_get(idx) {
+            Some(header) => header,
+            None => panic_on_header_index(self.count(), idx),
+        }
     }
 
     /// Like [`Headers::get`], but the value of the header will be converted
@@ -95,18 +95,31 @@ pub trait Headers {
     where
         V: FromBytes + ?Sized,
     {
-        self.try_get_as(idx).unwrap_or_else(|| {
-            panic!(
-                "headers index out of bounds: the count is {} but the index is {}",
-                self.count(),
-                idx,
-            )
-        })
+        match self.try_get_as(idx) {
+            Some(header) => header,
+            None => panic_on_header_index(self.count(), idx),
+        }
     }
 
-    /// Like [`Headers::get`], but returns an option if the header is out of
-    /// bounds rather than panicking.
+    /// Like [`Headers::get`], but returns `None` rather than panicking if the
+    /// header is out of bounds or its name is not valid UTF-8.
+    ///
+    /// Use [`Headers::try_get_raw`] to read a header whose name is not valid
+    /// UTF-8.
     fn try_get(&self, idx: usize) -> Option<Header<'_, &[u8]>>;
+
+    /// Gets the specified header with its name as bytes, which need not be
+    /// valid UTF-8, or `None` if the header is out of bounds.
+    ///
+    /// The Kafka protocol defines a header name as a string, but does not
+    /// validate it, so a producer can send a name that is not valid UTF-8.
+    fn try_get_raw(&self, idx: usize) -> Option<RawHeader<'_>> {
+        let header = self.try_get(idx)?;
+        Some(RawHeader {
+            key: header.key.as_bytes(),
+            value: header.value,
+        })
+    }
 
     /// Like [`Headers::get`], but returns an option if the header is out of
     /// bounds rather than panicking.
@@ -117,7 +130,10 @@ pub trait Headers {
         self.try_get(idx).map(|header| header.parse())
     }
 
-    /// Iterates over all headers in order.
+    /// Iterates in order over the headers whose names are valid UTF-8,
+    /// skipping the others.
+    ///
+    /// Use [`Headers::iter_raw`] to iterate over every header.
     fn iter(&self) -> HeadersIter<'_, Self>
     where
         Self: Sized,
@@ -127,6 +143,28 @@ pub trait Headers {
             index: 0,
         }
     }
+
+    /// Iterates in order over all headers, with their names as bytes.
+    fn iter_raw(&self) -> RawHeadersIter<'_, Self>
+    where
+        Self: Sized,
+    {
+        RawHeadersIter {
+            headers: self,
+            index: 0,
+        }
+    }
+}
+
+/// Panics for a header index that [`Headers::try_get`] could not read.
+fn panic_on_header_index(count: usize, idx: usize) -> ! {
+    if idx < count {
+        panic!("header name is not valid UTF-8: the index is {}", idx)
+    }
+    panic!(
+        "headers index out of bounds: the count is {} but the index is {}",
+        count, idx,
+    )
 }
 
 /// A Kafka message header.
@@ -136,6 +174,16 @@ pub struct Header<'a, V> {
     pub key: &'a str,
     /// The header's value.
     pub value: Option<V>,
+}
+
+/// A Kafka message header whose name is bytes, which need not be valid
+/// UTF-8.
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub struct RawHeader<'a> {
+    /// The header's name.
+    pub key: &'a [u8],
+    /// The header's value.
+    pub value: Option<&'a [u8]>,
 }
 
 impl<'a> Header<'a, &'a [u8]> {
@@ -163,10 +211,35 @@ where
     type Item = Header<'a, &'a [u8]>;
 
     fn next(&mut self) -> Option<Header<'a, &'a [u8]>> {
-        if self.index < self.headers.count() {
-            let item = self.headers.get(self.index);
+        while self.index < self.headers.count() {
+            let index = self.index;
             self.index += 1;
-            Some(item)
+            if let Some(header) = self.headers.try_get(index) {
+                return Some(header);
+            }
+        }
+        None
+    }
+}
+
+/// An iterator over [`Headers`] that yields every header with its name as
+/// bytes.
+pub struct RawHeadersIter<'a, H> {
+    headers: &'a H,
+    index: usize,
+}
+
+impl<'a, H> Iterator for RawHeadersIter<'a, H>
+where
+    H: Headers,
+{
+    type Item = RawHeader<'a>;
+
+    fn next(&mut self) -> Option<RawHeader<'a>> {
+        if self.index < self.headers.count() {
+            let item = self.headers.try_get_raw(self.index);
+            self.index += 1;
+            item
         } else {
             None
         }
@@ -264,6 +337,19 @@ impl Headers for BorrowedHeaders {
     }
 
     fn try_get(&self, idx: usize) -> Option<Header<'_, &[u8]>> {
+        let header = self.try_get_raw(idx)?;
+        let key = str::from_utf8(header.key).ok()?;
+        Some(Header {
+            key,
+            value: header.value,
+        })
+    }
+
+    /// Gets the specified header with its name as bytes.
+    ///
+    /// librdkafka's `rd_kafka_header_get_all` returns a header's name as a
+    /// null-terminated string, so a name ends at its first zero byte.
+    fn try_get_raw(&self, idx: usize) -> Option<RawHeader<'_>> {
         let mut value_ptr = ptr::null();
         let mut name_ptr = ptr::null();
         let mut value_size = 0;
@@ -280,8 +366,8 @@ impl Headers for BorrowedHeaders {
             None
         } else {
             unsafe {
-                Some(Header {
-                    key: CStr::from_ptr(name_ptr).to_str().unwrap(),
+                Some(RawHeader {
+                    key: CStr::from_ptr(name_ptr).to_bytes(),
                     value: (!value_ptr.is_null())
                         .then(|| util::ptr_to_slice(value_ptr, value_size)),
                 })
@@ -534,15 +620,21 @@ impl OwnedHeaders {
     where
         V: ToBytes + ?Sized,
     {
+        self.insert_raw(RawHeader {
+            key: header.key.as_bytes(),
+            value: header.value.map(ToBytes::to_bytes),
+        })
+    }
+
+    /// Inserts a new header whose name is bytes, which need not be valid
+    /// UTF-8.
+    pub fn insert_raw(self, header: RawHeader<'_>) -> OwnedHeaders {
         let (value_ptr, value_len) = match header.value {
             None => (ptr::null_mut(), 0),
-            Some(value) => {
-                let value_bytes = value.to_bytes();
-                (
-                    value_bytes.as_ptr() as *mut c_void,
-                    value_bytes.len() as isize,
-                )
-            }
+            Some(value_bytes) => (
+                value_bytes.as_ptr() as *mut c_void,
+                value_bytes.len() as isize,
+            ),
         };
         let err = unsafe {
             rdsys::rd_kafka_header_add(
@@ -581,6 +673,10 @@ impl Headers for OwnedHeaders {
 
     fn try_get(&self, idx: usize) -> Option<Header<'_, &[u8]>> {
         self.as_borrowed().try_get(idx)
+    }
+
+    fn try_get_raw(&self, idx: usize) -> Option<RawHeader<'_>> {
+        self.as_borrowed().try_get_raw(idx)
     }
 }
 
@@ -879,5 +975,72 @@ mod test {
                 value: Some("value2")
             })
         );
+    }
+
+    fn add_raw_header(headers: OwnedHeaders, key: &[u8], value: &[u8]) -> OwnedHeaders {
+        headers.insert_raw(RawHeader {
+            key,
+            value: Some(value),
+        })
+    }
+
+    #[test]
+    fn test_header_name_not_utf8() {
+        let headers = OwnedHeaders::new().insert(Header {
+            key: "before",
+            value: Some("1"),
+        });
+        let headers = add_raw_header(headers, b"\xffname", b"2");
+        let headers = headers.insert(Header {
+            key: "after",
+            value: Some("3"),
+        });
+
+        assert_eq!(headers.count(), 3);
+        assert_eq!(headers.try_get(1), None);
+        assert_eq!(headers.try_get_as::<str>(1), None);
+        assert_eq!(
+            headers.try_get_raw(1),
+            Some(RawHeader {
+                key: b"\xffname",
+                value: Some(b"2"),
+            })
+        );
+        assert_eq!(headers.as_borrowed().try_get(1), None);
+
+        let keys: Vec<&str> = headers.iter().map(|header| header.key).collect();
+        assert_eq!(keys, ["before", "after"]);
+
+        let raw: Vec<RawHeader<'_>> = headers.iter_raw().collect();
+        assert_eq!(
+            raw,
+            [
+                RawHeader {
+                    key: b"before",
+                    value: Some(b"1"),
+                },
+                RawHeader {
+                    key: b"\xffname",
+                    value: Some(b"2"),
+                },
+                RawHeader {
+                    key: b"after",
+                    value: Some(b"3"),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "header name is not valid UTF-8: the index is 0")]
+    fn test_header_name_not_utf8_get_panics() {
+        let headers = add_raw_header(OwnedHeaders::new(), b"\xff", b"value");
+        headers.get(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "headers index out of bounds: the count is 0 but the index is 0")]
+    fn test_header_index_out_of_bounds_get_panics() {
+        OwnedHeaders::new().get(0);
     }
 }
