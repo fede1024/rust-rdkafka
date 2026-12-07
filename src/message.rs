@@ -620,15 +620,21 @@ impl OwnedHeaders {
     where
         V: ToBytes + ?Sized,
     {
+        self.insert_raw(RawHeader {
+            key: header.key.as_bytes(),
+            value: header.value.map(ToBytes::to_bytes),
+        })
+    }
+
+    /// Inserts a new header whose name is bytes, which need not be valid
+    /// UTF-8.
+    pub fn insert_raw(self, header: RawHeader<'_>) -> OwnedHeaders {
         let (value_ptr, value_len) = match header.value {
             None => (ptr::null_mut(), 0),
-            Some(value) => {
-                let value_bytes = value.to_bytes();
-                (
-                    value_bytes.as_ptr() as *mut c_void,
-                    value_bytes.len() as isize,
-                )
-            }
+            Some(value_bytes) => (
+                value_bytes.as_ptr() as *mut c_void,
+                value_bytes.len() as isize,
+            ),
         };
         let err = unsafe {
             rdsys::rd_kafka_header_add(
@@ -971,20 +977,11 @@ mod test {
         );
     }
 
-    /// Adds a header whose name is the given bytes, as a consumed message can
-    /// carry, since [`OwnedHeaders::insert`] takes a name that is a `str`.
     fn add_raw_header(headers: OwnedHeaders, key: &[u8], value: &[u8]) -> OwnedHeaders {
-        let err = unsafe {
-            rdsys::rd_kafka_header_add(
-                headers.ptr(),
-                key.as_ptr() as *const c_char,
-                key.len() as isize,
-                value.as_ptr() as *const c_void,
-                value.len() as isize,
-            )
-        };
-        assert!(!err.is_error());
-        headers
+        headers.insert_raw(RawHeader {
+            key,
+            value: Some(value),
+        })
     }
 
     #[test]

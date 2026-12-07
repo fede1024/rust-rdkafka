@@ -12,7 +12,8 @@ See also the [rdkafka-sys changelog](rdkafka-sys/changelog.md).
   `Headers::iter` skips it, and `Headers::get` panics with a message that
   says so.
 * Add `Headers::try_get_raw`, `Headers::iter_raw` and `RawHeader`, which read
-  every header with its name as bytes.
+  every header with its name as bytes, and `OwnedHeaders::insert_raw`, which
+  writes one.
 
 ## 0.40.0 (2026-11-21)
 
