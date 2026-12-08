@@ -5,8 +5,8 @@ use crate::utils::rand::rand_test_topic;
 use crate::utils::{get_broker_version, KafkaVersion};
 use backon::{BlockingRetryable, ExponentialBuilder};
 use rdkafka::admin::{
-    AdminClient, AdminOptions, AlterConfig, ConfigEntry, ConfigSource, NewPartitions, NewTopic,
-    OwnedResourceSpecifier, ResourceSpecifier, TopicReplication,
+    AclOperation, AdminClient, AdminOptions, AlterConfig, ConfigEntry, ConfigSource, NewPartitions,
+    NewTopic, OwnedResourceSpecifier, ResourceSpecifier, TopicReplication,
 };
 use rdkafka::client::DefaultClientContext;
 use rdkafka::error::KafkaError;
@@ -339,6 +339,164 @@ pub async fn test_delete_nonexistent_topics() {
     );
 }
 
+/// Verify that describing topics reports their IDs and partitions, and that a
+/// missing topic is reported without failing the others.
+#[tokio::test]
+pub async fn test_describe_topics() {
+    init_test_logger();
+
+    // Get Kafka container context.
+    let kafka_context = KafkaContext::shared()
+        .await
+        .expect("could not create kafka context");
+
+    // Create admin client
+    let admin_client = utils::admin::create_admin_client(&kafka_context.bootstrap_servers)
+        .await
+        .expect("could not create admin client");
+    let opts = AdminOptions::new().operation_timeout(Some(Duration::from_secs(30)));
+
+    let topic_name_1 = rand_test_topic("test_describe_topics");
+    let topic_name_2 = rand_test_topic("test_describe_topics");
+    let missing_topic_name = rand_test_topic("test_describe_topics");
+    let res = admin_client
+        .create_topics(
+            &[
+                NewTopic::new(&topic_name_1, 3, TopicReplication::Fixed(1)),
+                NewTopic::new(&topic_name_2, 1, TopicReplication::Fixed(1)),
+            ],
+            &opts,
+        )
+        .await
+        .expect("topic creation failed");
+    assert_eq!(res, &[Ok(topic_name_1.clone()), Ok(topic_name_2.clone())]);
+
+    // The new topics can take a moment to appear in the broker's metadata.
+    let topic_names = [&*topic_name_1, &*missing_topic_name, &*topic_name_2];
+    let mut tries = 0;
+    let res = loop {
+        let res = admin_client
+            .describe_topics(&topic_names, &opts)
+            .await
+            .expect("describe topics failed");
+        if res.iter().filter(|r| r.is_ok()).count() == 2 || tries >= 5 {
+            break res;
+        }
+        tries += 1;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    assert_eq!(res.len(), 3);
+
+    let topic1 = res[0].as_ref().expect("first topic should be described");
+    assert_eq!(topic1.name(), topic_name_1);
+    assert!(!topic1.is_internal());
+    assert_eq!(topic1.authorized_operations(), None);
+    assert_eq!(topic1.partitions().len(), 3);
+    for partition in topic1.partitions() {
+        let replica_ids = partition
+            .replicas()
+            .iter()
+            .map(|r| r.id())
+            .collect::<Vec<_>>();
+        assert_eq!(replica_ids, [utils::BROKER_ID]);
+    }
+
+    assert_eq!(
+        res[1],
+        Err((
+            missing_topic_name,
+            RDKafkaErrorCode::UnknownTopicOrPartition
+        ))
+    );
+
+    let topic2 = res[2].as_ref().expect("second topic should be described");
+    assert_eq!(topic2.name(), topic_name_2);
+    assert_eq!(topic2.partitions().len(), 1);
+
+    // Every supported broker version reports topic IDs. They are distinct
+    // per topic and stable across requests.
+    let id1 = topic1.topic_id().expect("first topic should have an ID");
+    let id2 = topic2.topic_id().expect("second topic should have an ID");
+    assert_ne!(id1, id2);
+    let res = admin_client
+        .describe_topics(&[&topic_name_1], &opts)
+        .await
+        .expect("describe topics failed");
+    assert_eq!(
+        res[0].as_ref().map(|t| t.topic_id()),
+        Ok(Some(id1)),
+        "topic ID changed between requests"
+    );
+
+    // The test broker has no authorizer, so it reports every operation that
+    // applies to topics.
+    let opts = opts.include_authorized_operations(true);
+    let res = admin_client
+        .describe_topics(&[&topic_name_1], &opts)
+        .await
+        .expect("describe topics failed");
+    let operations = res[0]
+        .as_ref()
+        .expect("first topic should be described")
+        .authorized_operations()
+        .expect("authorized operations should be reported");
+    for operation in [
+        AclOperation::Read,
+        AclOperation::Write,
+        AclOperation::Describe,
+    ] {
+        assert!(operations.contains(&operation), "{:?}", operations);
+    }
+}
+
+/// Verify that describing the cluster reports its ID and brokers.
+#[tokio::test]
+pub async fn test_describe_cluster() {
+    init_test_logger();
+
+    // Get Kafka container context.
+    let kafka_context = KafkaContext::shared()
+        .await
+        .expect("could not create kafka context");
+
+    // Create admin client
+    let admin_client = utils::admin::create_admin_client(&kafka_context.bootstrap_servers)
+        .await
+        .expect("could not create admin client");
+    let opts = AdminOptions::new();
+
+    let cluster = admin_client
+        .describe_cluster(&opts)
+        .await
+        .expect("describe cluster failed");
+    assert!(
+        cluster.cluster_id().is_some_and(|id| !id.is_empty()),
+        "{:?}",
+        cluster.cluster_id()
+    );
+    assert_eq!(cluster.nodes().len(), 1);
+    let node = &cluster.nodes()[0];
+    assert_eq!(node.id(), utils::BROKER_ID);
+    assert!(node.host().is_some(), "{:?}", node);
+    assert!(node.port().is_some(), "{:?}", node);
+    assert_eq!(cluster.controller(), Some(node));
+    assert_eq!(cluster.authorized_operations(), None);
+
+    // The test broker has no authorizer, so it reports every operation that
+    // applies to the cluster.
+    let opts = opts.include_authorized_operations(true);
+    let cluster = admin_client
+        .describe_cluster(&opts)
+        .await
+        .expect("describe cluster failed");
+    let operations = cluster
+        .authorized_operations()
+        .expect("authorized operations should be reported");
+    for operation in [AclOperation::Describe, AclOperation::ClusterAction] {
+        assert!(operations.contains(&operation), "{:?}", operations);
+    }
+}
+
 /// Verify that mixed-success operations properly report the successful and
 /// failing operators.
 #[tokio::test]
@@ -661,6 +819,20 @@ async fn test_event_errors() {
     );
 
     let res = admin_client.alter_configs(&[], &opts).await;
+    assert_eq!(
+        res,
+        Err(KafkaError::AdminOp(RDKafkaErrorCode::OperationTimedOut))
+    );
+
+    // Unlike the operations above, describing an empty list of topics
+    // succeeds without contacting a broker, so a topic has to be named.
+    let res = admin_client.describe_topics(&["noexist"], &opts).await;
+    assert_eq!(
+        res,
+        Err(KafkaError::AdminOp(RDKafkaErrorCode::OperationTimedOut))
+    );
+
+    let res = admin_client.describe_cluster(&opts).await;
     assert_eq!(
         res,
         Err(KafkaError::AdminOp(RDKafkaErrorCode::OperationTimedOut))
