@@ -589,14 +589,14 @@ impl<C: ClientContext> Client<C> {
     /// it was generated from.
     pub(crate) fn native_topic(&self, topic: &str) -> KafkaResult<NativeTopic> {
         let topic_c = CString::new(topic.to_string())?;
-        Ok(unsafe {
+        unsafe {
             NativeTopic::from_ptr(rdsys::rd_kafka_topic_new(
                 self.native_ptr(),
                 topic_c.as_ptr(),
                 ptr::null_mut(),
             ))
-            .unwrap()
-        })
+        }
+        .ok_or_else(|| KafkaError::Global(unsafe { rdsys::rd_kafka_last_error() }.into()))
     }
 
     /// Returns a NativeQueue from the current client. The NativeQueue shouldn't
@@ -728,6 +728,29 @@ mod tests {
 
         let result = client.sasl_set_credentials("user", "pass\0word");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_fetch_metadata_topic_name_too_long() {
+        use std::time::Duration;
+
+        let config = ClientConfig::new();
+        let native_config = config.create_native_config().unwrap();
+        let client = Client::new(
+            &config,
+            native_config,
+            RDKafkaType::RD_KAFKA_PRODUCER,
+            DefaultClientContext,
+        )
+        .unwrap();
+
+        // librdkafka refuses topic names longer than 512 bytes.
+        let topic = "a".repeat(513);
+        let result = client.fetch_metadata(Some(&topic), Duration::ZERO);
+        assert_eq!(
+            result.err(),
+            Some(KafkaError::Global(RDKafkaErrorCode::InvalidArgument))
+        );
     }
 
     #[test]
