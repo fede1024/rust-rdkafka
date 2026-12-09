@@ -4,7 +4,11 @@ See also the [rdkafka-sys changelog](rdkafka-sys/changelog.md).
 
 ## Unreleased
 
-None
+* Return an error from `Consumer::pause` and `Consumer::resume` when librdkafka
+  reports an error for any of the partitions. librdkafka returns these errors
+  per partition, so they were silently ignored before ([#654]).
+
+[#654]: https://github.com/fede1024/rust-rdkafka/issues/654
 
 ## 0.40.0 (2026-11-21)
 
