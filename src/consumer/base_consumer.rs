@@ -755,7 +755,7 @@ where
             let error = unsafe { cstr_to_owned(rdsys::rd_kafka_err2str(ret_code)) };
             return Err(KafkaError::PauseResume(error));
         };
-        Ok(())
+        check_partition_errors(partitions)
     }
 
     fn resume(&self, partitions: &TopicPartitionList) -> KafkaResult<()> {
@@ -766,12 +766,32 @@ where
             let error = unsafe { cstr_to_owned(rdsys::rd_kafka_err2str(ret_code)) };
             return Err(KafkaError::PauseResume(error));
         };
-        Ok(())
+        check_partition_errors(partitions)
     }
 
     fn rebalance_protocol(&self) -> RebalanceProtocol {
         self.client.native_client().rebalance_protocol()
     }
+}
+
+/// Returns an error for the first partition in `partitions` that has its
+/// per-partition error set.
+///
+/// librdkafka reports the result of `rd_kafka_pause_partitions` and
+/// `rd_kafka_resume_partitions` in the `err` field of each element of the list,
+/// and always returns `RD_KAFKA_RESP_ERR_NO_ERROR` from the call itself.
+fn check_partition_errors(partitions: &TopicPartitionList) -> KafkaResult<()> {
+    for elem in partitions.elements() {
+        if let Err(KafkaError::OffsetFetch(code)) = elem.error() {
+            return Err(KafkaError::PauseResume(format!(
+                "{} [{}]: {}",
+                elem.topic(),
+                elem.partition(),
+                code
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl<C> Drop for BaseConsumer<C>
@@ -901,5 +921,53 @@ where
 {
     fn drop(&mut self) {
         unsafe { rdsys::rd_kafka_queue_cb_event_enable(self.queue.ptr(), None, ptr::null_mut()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ClientConfig;
+
+    fn consumer() -> BaseConsumer {
+        ClientConfig::new()
+            .set("bootstrap.servers", "localhost:1")
+            .set("group.id", "test_pause_resume")
+            .create()
+            .unwrap()
+    }
+
+    #[test]
+    fn test_pause_resume_assigned_partition() {
+        let consumer = consumer();
+        let mut tpl = TopicPartitionList::new();
+        tpl.add_partition("topic", 0);
+        consumer.assign(&tpl).unwrap();
+
+        assert!(consumer.pause(&tpl).is_ok());
+        assert!(consumer.resume(&tpl).is_ok());
+    }
+
+    #[test]
+    fn test_pause_resume_report_partition_errors() {
+        let consumer = consumer();
+        let mut assigned = TopicPartitionList::new();
+        assigned.add_partition("topic", 0);
+        consumer.assign(&assigned).unwrap();
+
+        // "unknown" is not known to the consumer, so librdkafka sets the
+        // per-partition error while still returning no error from the call.
+        let mut tpl = TopicPartitionList::new();
+        tpl.add_partition("topic", 0);
+        tpl.add_partition("unknown", 0);
+
+        match consumer.pause(&tpl) {
+            Err(KafkaError::PauseResume(msg)) => assert!(msg.starts_with("unknown [0]: "), "{msg}"),
+            other => panic!("expected a pause error, got {other:?}"),
+        }
+        match consumer.resume(&tpl) {
+            Err(KafkaError::PauseResume(msg)) => assert!(msg.starts_with("unknown [0]: "), "{msg}"),
+            other => panic!("expected a resume error, got {other:?}"),
+        }
     }
 }

@@ -392,9 +392,19 @@ where
         Self: Sized;
 
     /// Pauses consumption for the provided list of partitions.
+    ///
+    /// Returns an error if pausing failed for any partition in the list, for
+    /// example because the partition is unknown to the consumer. The result for
+    /// each partition is also set in the per-partition `error` field of
+    /// `partitions`.
     fn pause(&self, partitions: &TopicPartitionList) -> KafkaResult<()>;
 
     /// Resumes consumption for the provided list of partitions.
+    ///
+    /// Returns an error if resuming failed for any partition in the list, for
+    /// example because the partition is unknown to the consumer. The result for
+    /// each partition is also set in the per-partition `error` field of
+    /// `partitions`.
     fn resume(&self, partitions: &TopicPartitionList) -> KafkaResult<()>;
 
     /// Reports the rebalance protocol in use.
