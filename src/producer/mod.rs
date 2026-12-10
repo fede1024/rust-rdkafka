@@ -173,7 +173,9 @@ pub mod future_producer;
 #[doc(inline)]
 pub use self::base_producer::{BaseProducer, BaseRecord, DeliveryResult, ThreadedProducer};
 #[doc(inline)]
-pub use self::future_producer::{DeliveryFuture, FutureProducer, FutureRecord};
+pub use self::future_producer::{
+    DeliveryFuture, FutureDeliveryOpaque, FutureProducer, FutureRecord, SharedFutureRecord,
+};
 
 //
 // ********** PRODUCER CONTEXT **********
