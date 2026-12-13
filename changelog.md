@@ -4,6 +4,14 @@ See also the [rdkafka-sys changelog](rdkafka-sys/changelog.md).
 
 ## Unreleased
 
+* Add `AdminClient::describe_topics`, which returns the ID, partitions, and
+  replicas of each named topic. Topic IDs use the new `admin::Uuid` type,
+  whose `Display` output matches Kafka's own tools.
+* Add `AdminClient::describe_cluster`, which returns the cluster's ID,
+  controller, and brokers.
+* Add `AdminOptions::include_authorized_operations`, which makes
+  `describe_topics` and `describe_cluster` report the operations the client is
+  authorized to perform, as values of the new `admin::AclOperation` type.
 * Return `KafkaError::Global` instead of panicking when librdkafka refuses a
   topic name, such as one longer than 512 bytes, in `Client::fetch_metadata`,
   `Consumer::fetch_metadata`, `Consumer::seek` and `Consumer::store_offset`
