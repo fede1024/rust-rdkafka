@@ -12,6 +12,12 @@ See also the [rdkafka-sys changelog](rdkafka-sys/changelog.md).
 * Add `AdminOptions::include_authorized_operations`, which makes
   `describe_topics` and `describe_cluster` report the operations the client is
   authorized to perform, as values of the new `admin::AclOperation` type.
+* Return `KafkaError::Global` instead of panicking when librdkafka refuses a
+  topic name, such as one longer than 512 bytes, in `Client::fetch_metadata`,
+  `Consumer::fetch_metadata`, `Consumer::seek` and `Consumer::store_offset`
+  ([#885]).
+
+[#885]: https://github.com/fede1024/rust-rdkafka/pull/885
 
 ## 0.40.0 (2026-11-21)
 
