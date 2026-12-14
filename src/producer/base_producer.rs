@@ -74,6 +74,13 @@ pub use crate::message::DeliveryResult;
 
 use super::NoCustomPartitioner;
 
+fn as_bytes(opt: Option<&(impl ?Sized + ToBytes)>) -> (*mut c_void, usize) {
+    match opt.map(ToBytes::to_bytes) {
+        None => (ptr::null_mut(), 0),
+        Some(p) => (p.as_ptr() as *mut c_void, p.len()),
+    }
+}
+
 //
 // ********** BASE PRODUCER **********
 //
@@ -448,60 +455,99 @@ where
     #[allow(clippy::result_large_err)]
     pub fn send<'a, K, P>(
         &self,
-        mut record: BaseRecord<'a, K, P, C::DeliveryOpaque>,
+        record: BaseRecord<'a, K, P, C::DeliveryOpaque>,
     ) -> Result<(), (KafkaError, BaseRecord<'a, K, P, C::DeliveryOpaque>)>
     where
         K: ToBytes + ?Sized,
         P: ToBytes + ?Sized,
     {
-        fn as_bytes(opt: Option<&(impl ?Sized + ToBytes)>) -> (*mut c_void, usize) {
-            match opt.map(ToBytes::to_bytes) {
-                None => (ptr::null_mut(), 0),
-                Some(p) => (p.as_ptr() as *mut c_void, p.len()),
-            }
-        }
+        // SAFETY: with `RD_KAFKA_MSG_F_COPY` librdkafka copies the payload.
+        unsafe { self.send_with_flags(record, rdsys::RD_KAFKA_MSG_F_COPY) }
+    }
+
+    /// Like [`send`](Self::send), with explicit librdkafka message flags.
+    ///
+    /// # Safety
+    ///
+    /// If `RD_KAFKA_MSG_F_COPY` is not in `msg_flags`, the record's payload
+    /// must stay valid, and unchanged, until the delivery report for the
+    /// message has been processed. Typically this is ensured by the delivery
+    /// opaque owning the payload.
+    #[allow(clippy::result_large_err)]
+    pub(crate) unsafe fn send_with_flags<'a, K, P>(
+        &self,
+        mut record: BaseRecord<'a, K, P, C::DeliveryOpaque>,
+        msg_flags: i32,
+    ) -> Result<(), (KafkaError, BaseRecord<'a, K, P, C::DeliveryOpaque>)>
+    where
+        K: ToBytes + ?Sized,
+        P: ToBytes + ?Sized,
+    {
         let (payload_ptr, payload_len) = as_bytes(record.payload);
-        let (key_ptr, key_len) = as_bytes(record.key);
         let topic_cstring = match CString::new(record.topic) {
             Ok(topic) => topic,
             Err(nul_error) => return Err((nul_error.into(), record)),
         };
         let opaque_ptr = record.delivery_opaque.into_ptr();
-        let produce_error = unsafe {
-            rdsys::rd_kafka_producev(
-                self.native_ptr(),
-                RD_KAFKA_VTYPE_TOPIC,
-                topic_cstring.as_ptr(),
-                RD_KAFKA_VTYPE_PARTITION,
-                record.partition.unwrap_or(-1),
-                RD_KAFKA_VTYPE_MSGFLAGS,
-                rdsys::RD_KAFKA_MSG_F_COPY,
-                RD_KAFKA_VTYPE_VALUE,
-                payload_ptr,
-                payload_len,
-                RD_KAFKA_VTYPE_KEY,
-                key_ptr,
-                key_len,
-                RD_KAFKA_VTYPE_OPAQUE,
-                opaque_ptr,
-                RD_KAFKA_VTYPE_TIMESTAMP,
-                record.timestamp.unwrap_or(0),
-                RD_KAFKA_VTYPE_HEADERS,
-                record
-                    .headers
-                    .as_ref()
-                    .map_or(ptr::null_mut(), OwnedHeaders::ptr),
-                RD_KAFKA_VTYPE_END,
-            )
-        };
+        let produce_error = self.produce_raw(
+            &topic_cstring,
+            record.partition,
+            record.timestamp,
+            record.headers.as_ref(),
+            as_bytes(record.key),
+            (payload_ptr, payload_len),
+            msg_flags,
+            opaque_ptr,
+        );
         if produce_error.is_error() {
-            record.delivery_opaque = unsafe { C::DeliveryOpaque::from_ptr(opaque_ptr) };
+            record.delivery_opaque = C::DeliveryOpaque::from_ptr(opaque_ptr);
             Err((KafkaError::MessageProduction(produce_error.into()), record))
         } else {
             // The kafka producer now owns the headers
             mem::forget(record.headers);
             Ok(())
         }
+    }
+
+    /// # Safety
+    ///
+    /// Key and payload must be valid for the given lengths, and, if
+    /// `RD_KAFKA_MSG_F_COPY` is not in `msg_flags`, the payload must stay valid
+    /// until the delivery report for the message has been processed.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn produce_raw(
+        &self,
+        topic: &CStr,
+        partition: Option<i32>,
+        timestamp: Option<i64>,
+        headers: Option<&OwnedHeaders>,
+        (key_ptr, key_len): (*mut c_void, usize),
+        (payload_ptr, payload_len): (*mut c_void, usize),
+        msg_flags: i32,
+        opaque_ptr: *mut c_void,
+    ) -> rdsys::rd_kafka_resp_err_t {
+        rdsys::rd_kafka_producev(
+            self.native_ptr(),
+            RD_KAFKA_VTYPE_TOPIC,
+            topic.as_ptr(),
+            RD_KAFKA_VTYPE_PARTITION,
+            partition.unwrap_or(-1),
+            RD_KAFKA_VTYPE_MSGFLAGS,
+            msg_flags,
+            RD_KAFKA_VTYPE_VALUE,
+            payload_ptr,
+            payload_len,
+            RD_KAFKA_VTYPE_KEY,
+            key_ptr,
+            key_len,
+            RD_KAFKA_VTYPE_OPAQUE,
+            opaque_ptr,
+            RD_KAFKA_VTYPE_TIMESTAMP,
+            timestamp.unwrap_or(0),
+            RD_KAFKA_VTYPE_HEADERS,
+            headers.map_or(ptr::null_mut(), OwnedHeaders::ptr),
+            RD_KAFKA_VTYPE_END,
+        )
     }
 }
 
@@ -732,6 +778,20 @@ where
         P: ToBytes + ?Sized,
     {
         self.producer.send(record)
+    }
+
+    /// See [`BaseProducer::send_with_flags`], including its safety contract.
+    #[allow(clippy::result_large_err)]
+    pub(crate) unsafe fn send_with_flags<'a, K, P>(
+        &self,
+        record: BaseRecord<'a, K, P, C::DeliveryOpaque>,
+        msg_flags: i32,
+    ) -> Result<(), (KafkaError, BaseRecord<'a, K, P, C::DeliveryOpaque>)>
+    where
+        K: ToBytes + ?Sized,
+        P: ToBytes + ?Sized,
+    {
+        self.producer.send_with_flags(record, msg_flags)
     }
 
     /// Polls the internal producer.
