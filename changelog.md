@@ -4,6 +4,9 @@ See also the [rdkafka-sys changelog](rdkafka-sys/changelog.md).
 
 ## Unreleased
 
+* Add `ConfigSource::DynamicGroup` so `AdminClient::describe_configs` can
+  return group overrides without failing the entire request. Exhaustive
+  matches on `ConfigSource` need a new arm.
 * Add `AdminClient::describe_topics`, which returns the ID, partitions, and
   replicas of each named topic. Topic IDs use the new `admin::Uuid` type,
   whose `Display` output matches Kafka's own tools.

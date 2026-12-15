@@ -1251,6 +1251,8 @@ pub enum ConfigSource {
     StaticBroker,
     /// The hardcoded default configuration.
     Default,
+    /// A dynamic group configuration.
+    DynamicGroup,
 }
 
 /// An individual configuration parameter for a `ConfigResource`.
@@ -1349,6 +1351,7 @@ fn extract_config_source(config_source: RDKafkaConfigSource) -> KafkaResult<Conf
             Ok(ConfigSource::StaticBroker)
         }
         RDKafkaConfigSource::RD_KAFKA_CONFIG_SOURCE_DEFAULT_CONFIG => Ok(ConfigSource::Default),
+        RDKafkaConfigSource::RD_KAFKA_CONFIG_SOURCE_GROUP_CONFIG => Ok(ConfigSource::DynamicGroup),
         _ => Err(KafkaError::AdminOpCreation(format!(
             "bogus config source type in kafka response: {:?}",
             config_source,
@@ -2041,6 +2044,13 @@ impl Future for DescribeClusterFuture {
 mod tests {
     use super::*;
     use crate::mocking::MockCluster;
+
+    #[test]
+    fn test_group_config_source() {
+        let source = RDKafkaConfigSource::RD_KAFKA_CONFIG_SOURCE_GROUP_CONFIG;
+        let source = extract_config_source(source).unwrap();
+        assert_eq!(source, ConfigSource::DynamicGroup);
+    }
 
     #[test]
     fn test_uuid_display() {
