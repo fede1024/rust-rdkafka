@@ -82,7 +82,7 @@ async fn test_future_producer_send_full() {
 
     // Fill up the queue.
     producer
-        .send_result(FutureRecord::to(topic_name).payload("A").key("B"))
+        .try_enqueue(FutureRecord::to(topic_name).payload("A").key("B"))
         .unwrap();
 
     let send_message = |timeout| async move {
@@ -504,7 +504,7 @@ async fn test_future_undelivered() {
         let producer: FutureProducer = config.create().expect("Failed to create producer");
 
         producer
-            .send_result(
+            .try_enqueue(
                 FutureRecord::to("topic")
                     .payload("payload")
                     .key("key")

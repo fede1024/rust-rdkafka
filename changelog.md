@@ -16,6 +16,9 @@ See also the [rdkafka-sys changelog](rdkafka-sys/changelog.md).
   topic name, such as one longer than 512 bytes, in `Client::fetch_metadata`,
   `Consumer::fetch_metadata`, `Consumer::seek` and `Consumer::store_offset`
   ([#885]).
+* Add `FutureProducer::enqueue` and `FutureProducer::try_enqueue` to separate
+  enqueueing from awaiting delivery, and deprecate `FutureProducer::send_result`
+  in favor of them.
 
 [#885]: https://github.com/fede1024/rust-rdkafka/pull/885
 
