@@ -426,7 +426,7 @@ mod tests {
             .expect("Client creation error");
 
         let rec = FutureRecord::to(TOPIC).key("msg1").payload("test");
-        producer.send_result(rec).unwrap().await.unwrap().unwrap();
+        producer.try_enqueue(rec).unwrap().await.unwrap().unwrap();
 
         consumer.subscribe(&[TOPIC]).unwrap();
 

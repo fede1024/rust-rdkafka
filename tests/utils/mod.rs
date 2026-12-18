@@ -89,7 +89,7 @@ pub async fn produce_messages(
             record = record.timestamp(timestamp);
         }
         let delivery_future = producer
-            .send_result(record)
+            .try_enqueue(record)
             .expect("failed to enqueue message");
         inflight.push((id, payload, key, delivery_future));
     }
