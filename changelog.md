@@ -4,6 +4,9 @@ See also the [rdkafka-sys changelog](rdkafka-sys/changelog.md).
 
 ## Unreleased
 
+* Return an error from `Consumer::pause` and `Consumer::resume` when librdkafka
+  reports an error for any of the partitions. librdkafka returns these errors
+  per partition, so they were silently ignored before ([#654]).
 * Add `ConfigSource::DynamicGroup` so `AdminClient::describe_configs` can
   return group overrides without failing the entire request. Exhaustive
   matches on `ConfigSource` need a new arm.
@@ -20,6 +23,7 @@ See also the [rdkafka-sys changelog](rdkafka-sys/changelog.md).
   `Consumer::fetch_metadata`, `Consumer::seek` and `Consumer::store_offset`
   ([#885]).
 
+[#654]: https://github.com/fede1024/rust-rdkafka/issues/654
 [#885]: https://github.com/fede1024/rust-rdkafka/pull/885
 
 ## 0.40.0 (2026-11-21)
