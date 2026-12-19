@@ -7,8 +7,21 @@ See also the [rdkafka-sys changelog](rdkafka-sys/changelog.md).
 * Return an error from `Consumer::pause` and `Consumer::resume` when librdkafka
   reports an error for any of the partitions. librdkafka returns these errors
   per partition, so they were silently ignored before ([#654]).
+* Add `AdminClient::describe_topics`, which returns the ID, partitions, and
+  replicas of each named topic. Topic IDs use the new `admin::Uuid` type,
+  whose `Display` output matches Kafka's own tools.
+* Add `AdminClient::describe_cluster`, which returns the cluster's ID,
+  controller, and brokers.
+* Add `AdminOptions::include_authorized_operations`, which makes
+  `describe_topics` and `describe_cluster` report the operations the client is
+  authorized to perform, as values of the new `admin::AclOperation` type.
+* Return `KafkaError::Global` instead of panicking when librdkafka refuses a
+  topic name, such as one longer than 512 bytes, in `Client::fetch_metadata`,
+  `Consumer::fetch_metadata`, `Consumer::seek` and `Consumer::store_offset`
+  ([#885]).
 
 [#654]: https://github.com/fede1024/rust-rdkafka/issues/654
+[#885]: https://github.com/fede1024/rust-rdkafka/pull/885
 
 ## 0.40.0 (2026-11-21)
 
