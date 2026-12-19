@@ -201,7 +201,7 @@ impl TopicPartitionList {
     }
 
     /// Creates a new empty list with the specified capacity.
-    /// 
+    ///
     /// # Panics
     ///
     /// Panics if `capacity` is greater than `i32::MAX`, since the underlying
