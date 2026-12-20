@@ -301,8 +301,7 @@ where
     /// client has separate timeout parameters that apply, like
     /// `delivery.timeout.ms`.
     ///
-    /// See also the [`FutureProducer::send_result`] method, which will not
-    /// retry the queue operation if the queue is full.
+    /// See also [`FutureProducer::enqueue`] and [`FutureProducer::try_enqueue`].
     pub async fn send<K, P, T>(
         &self,
         record: FutureRecord<'_, K, P>,
@@ -313,12 +312,63 @@ where
         P: ToBytes + ?Sized,
         T: Into<Timeout>,
     {
+        let future = match self.enqueue(record, queue_timeout).await {
+            Ok(future) => future,
+            Err((err, record)) => {
+                let owned_message = OwnedMessage::new(
+                    record.payload.map(|p| p.to_bytes().to_vec()),
+                    record.key.map(|k| k.to_bytes().to_vec()),
+                    record.topic.to_owned(),
+                    record
+                        .timestamp
+                        .map_or(Timestamp::NotAvailable, Timestamp::CreateTime),
+                    record.partition.unwrap_or(-1),
+                    0,
+                    record.headers,
+                );
+                return Err((err, owned_message));
+            }
+        };
+
+        // We hold a reference to the producer, so it should not be
+        // possible for the producer to vanish and cancel the
+        // oneshot.
+        future.await.expect("producer unexpectedly dropped")
+    }
+
+    /// Enqueues a message in the internal librdkafka producer queue, returning
+    /// a [`DeliveryFuture`] once queued.
+    ///
+    /// Retries if the queue is full until `queue_timeout` elapses, after which
+    /// an error is returned alongside the [`FutureRecord`] provided.
+    #[allow(clippy::result_large_err)]
+    pub async fn enqueue<'a, K, P, T>(
+        &self,
+        record: FutureRecord<'a, K, P>,
+        queue_timeout: T,
+    ) -> Result<DeliveryFuture, (KafkaError, FutureRecord<'a, K, P>)>
+    where
+        K: ToBytes + ?Sized,
+        P: ToBytes + ?Sized,
+        T: Into<Timeout>,
+    {
         let start_time = Instant::now();
         let queue_timeout = queue_timeout.into();
-        let can_retry = || match queue_timeout {
-            Timeout::Never => true,
-            Timeout::After(t) if start_time.elapsed() < t => true,
-            _ => false,
+        let retry_delay = |err: &KafkaError| {
+            if *err != KafkaError::MessageProduction(RDKafkaErrorCode::QueueFull) {
+                return None;
+            }
+
+            let elapsed = start_time.elapsed();
+            let default_delay = Duration::from_millis(100);
+            match queue_timeout {
+                Timeout::Never => Some(default_delay),
+                Timeout::After(timeout) if elapsed < timeout => {
+                    let remaining = timeout.saturating_sub(elapsed).min(default_delay);
+                    Some(remaining)
+                }
+                _ => None,
+            }
         };
 
         let (tx, rx) = oneshot::channel();
@@ -326,41 +376,23 @@ where
 
         loop {
             match self.producer.send(base_record) {
-                Err((e, record))
-                    if e == KafkaError::MessageProduction(RDKafkaErrorCode::QueueFull)
-                        && can_retry() =>
-                {
+                Ok(()) => break Ok(DeliveryFuture { rx }),
+                Err((err, record)) => {
+                    let Some(duration) = retry_delay(&err) else {
+                        break Err((err, FutureRecord::from_base_record(record)));
+                    };
+
                     base_record = record;
-                    R::delay_for(Duration::from_millis(100)).await;
-                }
-                Ok(_) => {
-                    // We hold a reference to the producer, so it should not be
-                    // possible for the producer to vanish and cancel the
-                    // oneshot.
-                    break rx.await.expect("producer unexpectedly dropped");
-                }
-                Err((e, record)) => {
-                    let owned_message = OwnedMessage::new(
-                        record.payload.map(|p| p.to_bytes().to_vec()),
-                        record.key.map(|k| k.to_bytes().to_vec()),
-                        record.topic.to_owned(),
-                        record
-                            .timestamp
-                            .map_or(Timestamp::NotAvailable, Timestamp::CreateTime),
-                        record.partition.unwrap_or(-1),
-                        0,
-                        record.headers,
-                    );
-                    break Err((e, owned_message));
+                    R::delay_for(duration).await;
                 }
             }
         }
     }
 
-    /// Like [`FutureProducer::send`], but if enqueuing fails, an error will be
-    /// returned immediately, alongside the [`FutureRecord`] provided.
+    /// Like [`FutureProducer::enqueue`], but if enqueuing fails, an error will be
+    /// returned immediately alongside the [`FutureRecord`] provided.
     #[allow(clippy::result_large_err)]
-    pub fn send_result<'a, K, P>(
+    pub fn try_enqueue<'a, K, P>(
         &self,
         record: FutureRecord<'a, K, P>,
     ) -> Result<DeliveryFuture, (KafkaError, FutureRecord<'a, K, P>)>
@@ -374,6 +406,21 @@ where
             .send(base_record)
             .map(|()| DeliveryFuture { rx })
             .map_err(|(e, record)| (e, FutureRecord::from_base_record(record)))
+    }
+
+    /// Like [`FutureProducer::send`], but if enqueuing fails, an error will be
+    /// returned immediately, alongside the [`FutureRecord`] provided.
+    #[allow(clippy::result_large_err)]
+    #[deprecated = "use enqueue or try_enqueue methods"]
+    pub fn send_result<'a, K, P>(
+        &self,
+        record: FutureRecord<'a, K, P>,
+    ) -> Result<DeliveryFuture, (KafkaError, FutureRecord<'a, K, P>)>
+    where
+        K: ToBytes + ?Sized,
+        P: ToBytes + ?Sized,
+    {
+        self.try_enqueue(record)
     }
 
     /// Polls the internal producer.

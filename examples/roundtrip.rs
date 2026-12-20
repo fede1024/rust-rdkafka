@@ -57,7 +57,7 @@ async fn main() {
         let mut i = 0_usize;
         loop {
             producer
-                .send_result(
+                .try_enqueue(
                     FutureRecord::to(&topic)
                         .key(&i.to_string())
                         .payload("dummy")
