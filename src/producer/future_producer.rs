@@ -123,6 +123,109 @@ impl<'a, K: ToBytes + ?Sized, P: ToBytes + ?Sized> FutureRecord<'a, K, P> {
     }
 }
 
+/// The delivery opaque of the [`FutureProducer`]: the channel that completes
+/// the [`DeliveryFuture`], plus the payload owner for messages sent with
+/// [`FutureProducer::send_shared`]. Both live in the one allocation that the
+/// producer already needs per message.
+pub struct FutureDeliveryOpaque {
+    tx: oneshot::Sender<OwnedDeliveryResult>,
+    payload: Option<Arc<[u8]>>,
+}
+
+/// A record whose payload is shared with librdkafka instead of copied.
+///
+/// See [`FutureProducer::send_shared`].
+pub struct SharedFutureRecord<'a, K: ToBytes + ?Sized> {
+    /// Required destination topic.
+    pub topic: &'a str,
+    /// Optional destination partition.
+    pub partition: Option<i32>,
+    /// Required payload; it is not copied.
+    pub payload: Arc<[u8]>,
+    /// Optional key (always copied by librdkafka).
+    pub key: Option<&'a K>,
+    /// Optional timestamp.
+    pub timestamp: Option<i64>,
+    /// Optional message headers.
+    pub headers: Option<OwnedHeaders>,
+}
+
+impl<'a, K: ToBytes + ?Sized> SharedFutureRecord<'a, K> {
+    /// Creates a new record with the specified topic and payload.
+    pub fn to(topic: &'a str, payload: Arc<[u8]>) -> Self {
+        SharedFutureRecord {
+            topic,
+            partition: None,
+            payload,
+            key: None,
+            timestamp: None,
+            headers: None,
+        }
+    }
+
+    /// Sets the destination partition of the record.
+    pub fn partition(mut self, partition: i32) -> Self {
+        self.partition = Some(partition);
+        self
+    }
+
+    /// Sets the destination key of the record.
+    pub fn key(mut self, key: &'a K) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// Sets the destination timestamp of the record.
+    pub fn timestamp(mut self, timestamp: i64) -> Self {
+        self.timestamp = Some(timestamp);
+        self
+    }
+
+    /// Sets the headers of the record.
+    pub fn headers(mut self, headers: OwnedHeaders) -> Self {
+        self.headers = Some(headers);
+        self
+    }
+
+    /// The payload of the returned record borrows the `Arc`'s heap buffer,
+    /// which is also owned by the opaque in the same record, so it is valid
+    /// for as long as the record (or, once enqueued, librdkafka) holds it.
+    fn into_base_record(
+        self,
+        tx: oneshot::Sender<OwnedDeliveryResult>,
+    ) -> BaseRecord<'a, K, [u8], Box<FutureDeliveryOpaque>> {
+        // SAFETY: the bytes live in the `Arc` allocation, which does not move
+        // when the `Arc` does, and the `Arc` is kept in the delivery opaque.
+        let bytes: &'a [u8] = unsafe { &*(&self.payload[..] as *const [u8]) };
+        BaseRecord {
+            topic: self.topic,
+            partition: self.partition,
+            payload: Some(bytes),
+            key: self.key,
+            timestamp: self.timestamp,
+            headers: self.headers,
+            delivery_opaque: Box::new(FutureDeliveryOpaque {
+                tx,
+                payload: Some(self.payload),
+            }),
+        }
+    }
+
+    fn from_base_record(record: BaseRecord<'a, K, [u8], Box<FutureDeliveryOpaque>>) -> Self {
+        SharedFutureRecord {
+            topic: record.topic,
+            partition: record.partition,
+            payload: record
+                .delivery_opaque
+                .payload
+                .expect("shared record always carries a payload"),
+            key: record.key,
+            timestamp: record.timestamp,
+            headers: record.headers,
+        }
+    }
+}
+
 /// The [`ProducerContext`] used by the [`FutureProducer`].
 ///
 /// This context will use a [`Future`] as its `DeliveryOpaque` and will complete
@@ -184,13 +287,14 @@ where
     C: ClientContext + 'static,
     Part: Partitioner,
 {
-    type DeliveryOpaque = Box<oneshot::Sender<OwnedDeliveryResult>>;
+    type DeliveryOpaque = Box<FutureDeliveryOpaque>;
 
-    fn delivery(
-        &self,
-        delivery_result: &DeliveryResult<'_>,
-        tx: Box<oneshot::Sender<OwnedDeliveryResult>>,
-    ) {
+    fn delivery(&self, delivery_result: &DeliveryResult<'_>, opaque: Box<FutureDeliveryOpaque>) {
+        // The shared payload (if any) stays alive until the report is handled.
+        let FutureDeliveryOpaque {
+            tx,
+            payload: _payload,
+        } = *opaque;
         let owned_delivery_result = match *delivery_result {
             Ok(ref message) => Ok(Delivery {
                 partition: message.partition(),
@@ -322,7 +426,8 @@ where
         };
 
         let (tx, rx) = oneshot::channel();
-        let mut base_record = record.into_base_record(Box::new(tx));
+        let mut base_record =
+            record.into_base_record(Box::new(FutureDeliveryOpaque { tx, payload: None }));
 
         loop {
             match self.producer.send(base_record) {
@@ -369,11 +474,89 @@ where
         P: ToBytes + ?Sized,
     {
         let (tx, rx) = oneshot::channel();
-        let base_record = record.into_base_record(Box::new(tx));
+        let base_record =
+            record.into_base_record(Box::new(FutureDeliveryOpaque { tx, payload: None }));
         self.producer
             .send(base_record)
             .map(|()| DeliveryFuture { rx })
             .map_err(|(e, record)| (e, FutureRecord::from_base_record(record)))
+    }
+
+    /// Sends a message without copying its payload.
+    ///
+    /// The payload is kept alive, inside the delivery opaque the producer
+    /// already allocates per message, until librdkafka is done with it, even
+    /// if the returned future is dropped. Queue-full handling is the same as
+    /// in [`FutureProducer::send`].
+    #[allow(clippy::result_large_err)]
+    pub async fn send_shared<K, T>(
+        &self,
+        record: SharedFutureRecord<'_, K>,
+        queue_timeout: T,
+    ) -> OwnedDeliveryResult
+    where
+        K: ToBytes + ?Sized,
+        T: Into<Timeout>,
+    {
+        let start_time = Instant::now();
+        let queue_timeout = queue_timeout.into();
+        let can_retry = || match queue_timeout {
+            Timeout::Never => true,
+            Timeout::After(t) if start_time.elapsed() < t => true,
+            _ => false,
+        };
+
+        let (tx, rx) = oneshot::channel();
+        let mut base_record = record.into_base_record(tx);
+
+        loop {
+            // SAFETY: the payload is owned by the record's delivery opaque,
+            // which is released only after the delivery report.
+            match unsafe { self.producer.send_with_flags(base_record, 0) } {
+                Err((e, record))
+                    if e == KafkaError::MessageProduction(RDKafkaErrorCode::QueueFull)
+                        && can_retry() =>
+                {
+                    base_record = record;
+                    R::delay_for(Duration::from_millis(100)).await;
+                }
+                Ok(_) => break rx.await.expect("producer unexpectedly dropped"),
+                Err((e, record)) => {
+                    let owned_message = OwnedMessage::new(
+                        record.payload.map(|p| p.to_vec()),
+                        record.key.map(|k| k.to_bytes().to_vec()),
+                        record.topic.to_owned(),
+                        record
+                            .timestamp
+                            .map_or(Timestamp::NotAvailable, Timestamp::CreateTime),
+                        record.partition.unwrap_or(-1),
+                        0,
+                        record.headers,
+                    );
+                    break Err((e, owned_message));
+                }
+            }
+        }
+    }
+
+    /// Like [`FutureProducer::send_shared`], but if enqueuing fails, an error
+    /// is returned immediately alongside the record.
+    #[allow(clippy::result_large_err)]
+    pub fn send_shared_result<'a, K>(
+        &self,
+        record: SharedFutureRecord<'a, K>,
+    ) -> Result<DeliveryFuture, (KafkaError, SharedFutureRecord<'a, K>)>
+    where
+        K: ToBytes + ?Sized,
+    {
+        let (tx, rx) = oneshot::channel();
+        // SAFETY: as in `send_shared`.
+        unsafe {
+            self.producer
+                .send_with_flags(record.into_base_record(tx), 0)
+        }
+        .map(|()| DeliveryFuture { rx })
+        .map_err(|(e, record)| (e, SharedFutureRecord::from_base_record(record)))
     }
 
     /// Polls the internal producer.
@@ -469,5 +652,44 @@ mod tests {
             .unwrap();
         #[allow(clippy::redundant_clone)]
         let _producer_clone = producer.clone();
+    }
+}
+
+#[cfg(test)]
+mod shared_tests {
+    use super::*;
+    use crate::config::ClientConfig;
+
+    fn producer() -> FutureProducer {
+        ClientConfig::new()
+            .set("bootstrap.servers", "127.0.0.1:1")
+            .create()
+            .unwrap()
+    }
+
+    #[test]
+    fn invalid_topic_returns_record_and_payload() {
+        let p = producer();
+        let payload: Arc<[u8]> = Arc::from(&b"hello"[..]);
+        let rec = SharedFutureRecord::<str>::to("bad\0topic", payload.clone());
+        let (_, rec) = p.send_shared_result(rec).err().unwrap();
+        assert_eq!(Arc::strong_count(&payload), 2);
+        drop(rec);
+        assert_eq!(Arc::strong_count(&payload), 1);
+    }
+
+    #[test]
+    fn purged_message_completes_future_and_releases_payload() {
+        let p = producer();
+        let payload: Arc<[u8]> = Arc::from(&b"hello"[..]);
+        let fut = p
+            .send_shared_result(SharedFutureRecord::<str>::to("t", payload.clone()))
+            .ok()
+            .unwrap();
+        p.purge(PurgeConfig::default().queue().inflight());
+        let res = futures::executor::block_on(fut).unwrap();
+        assert!(res.is_err());
+        p.flush(Duration::from_secs(5)).unwrap();
+        assert_eq!(Arc::strong_count(&payload), 1);
     }
 }
