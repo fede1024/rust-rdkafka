@@ -453,7 +453,11 @@ impl<C: ClientContext> Client<C> {
             rdsys::rd_kafka_metadata(
                 self.native_ptr(),
                 flag,
-                native_topic.map(|t| t.ptr()).unwrap_or_else(ptr::null_mut),
+                // borrow it, consuming it here would destroy the topic before the call
+                native_topic
+                    .as_ref()
+                    .map(|t| t.ptr())
+                    .unwrap_or_else(ptr::null_mut),
                 &mut metadata_ptr as *mut *const RDKafkaMetadata,
                 timeout.into().as_millis(),
             )
