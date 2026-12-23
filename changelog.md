@@ -22,9 +22,12 @@ See also the [rdkafka-sys changelog](rdkafka-sys/changelog.md).
   topic name, such as one longer than 512 bytes, in `Client::fetch_metadata`,
   `Consumer::fetch_metadata`, `Consumer::seek` and `Consumer::store_offset`
   ([#885]).
+* Keep the topic handle alive while `Client::fetch_metadata` uses it. It was
+  destroyed right before it was passed to librdkafka ([#896]).
 
 [#654]: https://github.com/fede1024/rust-rdkafka/issues/654
 [#885]: https://github.com/fede1024/rust-rdkafka/pull/885
+[#896]: https://github.com/fede1024/rust-rdkafka/issues/896
 
 ## 0.40.0 (2026-11-21)
 
