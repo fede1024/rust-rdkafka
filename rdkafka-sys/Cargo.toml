@@ -25,7 +25,7 @@ sasl2-sys = { version = "0.1.22", optional = true }
 
 [build-dependencies]
 pkg-config = "0.3.32"
-cmake = { version = "0.1.54", optional = true }
+cmake = { version = "0.1.55", optional = true }
 
 [lib]
 name = "rdkafka_sys"
