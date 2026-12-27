@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* Require `cmake` 0.1.55 or later for `cmake-build` to support Visual Studio 2026.
+
 ## v4.11.1+2.16.0 (2026-11-29)
 * Forward `openssl-sys`'s `DEP_OPENSSL_INCLUDE` (together with sibling
   `lib64`/`lib` and `pkgconfig` directories) to librdkafka's `configure` when
